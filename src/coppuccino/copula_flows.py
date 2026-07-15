@@ -1,26 +1,29 @@
-import numpy as np
 import jax
 import jax.numpy as jnp
 import jax.random as jr
-from flowjax.bijections import Stack
-from flowjax.flows import triangular_spline_flow
-from flowjax.train import fit_to_data
-from flowjax.distributions import Normal, Transformed
-from paramax import non_trainable
+import numpy as np
 from equinox import filter_jit
+from flowjax.bijections import RationalQuadraticSpline, Stack
+from flowjax.distributions import Normal, Transformed
+from flowjax.flows import masked_autoregressive_flow, triangular_spline_flow
+from flowjax.train import fit_to_data
+from paramax import non_trainable
 
-from coppuccino.bijections import EmpiricalMarginalToGaussian
-from coppuccino.bijections import make_empirical_cdf_spline
+from coppuccino.bijections import EmpiricalMarginalToGaussian, make_empirical_cdf_spline
 
 __all__ = ["normalizing_flows_fit", "sample", "log_prob", "sample_and_log_prob"]
 
 
-def _create_empirical_transforms(samples: np.ndarray, min_eps: float = 1e-7,
-                                  num_points: int = 200, tail_extension: bool = False,
-                                  prior_bounds: np.ndarray = None,
-                                  tail_model: str = "gaussian",
-                                  tail_quantile: float = 0.05,
-                                  marginal: str = "rqs"):
+def _create_empirical_transforms(
+    samples: np.ndarray,
+    min_eps: float = 1e-7,
+    num_points: int = 200,
+    tail_extension: bool = False,
+    prior_bounds: np.ndarray = None,
+    tail_model: str = "gaussian",
+    tail_quantile: float = 0.05,
+    marginal: str = "rqs",
+):
     """
     Create empirical marginal transforms for copula modeling.
 
@@ -85,16 +88,34 @@ def _create_empirical_transforms(samples: np.ndarray, min_eps: float = 1e-7,
             p_low = float(prior_bounds[j, 0]) if prior_bounds is not None else None
             p_high = float(prior_bounds[j, 1]) if prior_bounds is not None else None
             _, cdf_fn, quantile_fn, pdf_fn = make_empirical_cdf_spline(
-                param_samples, num_points=num_points, min_eps=min_eps,
-                tail_extension=tail_extension, prior_low=p_low, prior_high=p_high,
-                tail_model=tail_model, tail_quantile=tail_quantile,
-                marginal=marginal)
-            empirical_transforms.append(non_trainable(EmpiricalMarginalToGaussian(
-                param_samples, cdf_fn, quantile_fn, pdf_fn, min_eps=min_eps,
-                num_points=num_points, tail_extension=tail_extension,
-                prior_low=p_low, prior_high=p_high,
-                tail_model=tail_model, tail_quantile=tail_quantile,
-                marginal=marginal)))
+                param_samples,
+                num_points=num_points,
+                min_eps=min_eps,
+                tail_extension=tail_extension,
+                prior_low=p_low,
+                prior_high=p_high,
+                tail_model=tail_model,
+                tail_quantile=tail_quantile,
+                marginal=marginal,
+            )
+            empirical_transforms.append(
+                non_trainable(
+                    EmpiricalMarginalToGaussian(
+                        param_samples,
+                        cdf_fn,
+                        quantile_fn,
+                        pdf_fn,
+                        min_eps=min_eps,
+                        num_points=num_points,
+                        tail_extension=tail_extension,
+                        prior_low=p_low,
+                        prior_high=p_high,
+                        tail_model=tail_model,
+                        tail_quantile=tail_quantile,
+                        marginal=marginal,
+                    )
+                )
+            )
         else:
             raise ValueError("Insufficient samples for empirical transform")
 
@@ -104,7 +125,16 @@ def _create_empirical_transforms(samples: np.ndarray, min_eps: float = 1e-7,
     return transform, inverse_log_det
 
 
-def _fit_chain_entry(input_flow, transform, inverse_log_det, chain_entry: np.ndarray, patience=20, learning_rate=1e-4, rng_seed: int = 999, max_epochs: int = 200):
+def _fit_chain_entry(
+    input_flow,
+    transform,
+    inverse_log_det,
+    chain_entry: np.ndarray,
+    patience=20,
+    learning_rate=1e-4,
+    rng_seed: int = 999,
+    max_epochs: int = 200,
+):
     """
     Fit a normalizing flow to data with empirical marginal transforms.
 
@@ -156,26 +186,35 @@ def _fit_chain_entry(input_flow, transform, inverse_log_det, chain_entry: np.nda
     x_train, _ = inverse_log_det(chain_entry)
 
     kwargs = {
-        'max_epochs': max_epochs,
-        'max_patience': patience,
-        'learning_rate': learning_rate
+        "max_epochs": max_epochs,
+        "max_patience": patience,
+        "learning_rate": learning_rate,
     }
 
     updated_flow, _losses = fit_to_data(key, input_flow, x_train, **kwargs)
 
-    final_flow = Transformed(updated_flow, transform)  # apply empirical marginal transforms
+    final_flow = Transformed(
+        updated_flow, transform
+    )  # apply empirical marginal transforms
     return final_flow
 
 
-def normalizing_flows_fit(chain:np.ndarray, rng_seed: int = 999,
-                          knots: int = 4, patience: int = 30, learning_rate: float = 1e-3,
-                          max_epochs: int = 400, flow_layers: int = 6,
-                          num_points: int = 200, tail_extension: bool = False,
-                          tanh_max_val: float = 3.0,
-                          prior_bounds: np.ndarray = None,
-                          tail_model: str = "gaussian",
-                          tail_quantile: float = 0.05,
-                          marginal: str = "rqs") -> Transformed:
+def normalizing_flows_fit(
+    chain: np.ndarray,
+    rng_seed: int = 999,
+    knots: int = 4,
+    patience: int = 30,
+    learning_rate: float = 1e-3,
+    max_epochs: int = 400,
+    flow_layers: int = 6,
+    num_points: int = 200,
+    tail_extension: bool = False,
+    tanh_max_val: float = 3.0,
+    prior_bounds: np.ndarray = None,
+    tail_model: str = "gaussian",
+    tail_quantile: float = 0.05,
+    marginal: str = "rqs",
+) -> Transformed:
     """
     Fit a copula normalizing flow to multivariate data.
 
@@ -278,22 +317,46 @@ def normalizing_flows_fit(chain:np.ndarray, rng_seed: int = 999,
 
     # Create initial transforms using the helper function
     transform, inverse_log_det = _create_empirical_transforms(
-        clean_chain, num_points=num_points, tail_extension=tail_extension,
+        clean_chain,
+        num_points=num_points,
+        tail_extension=tail_extension,
         prior_bounds=prior_bounds,
-        tail_model=tail_model, tail_quantile=tail_quantile,
-        marginal=marginal)
+        tail_model=tail_model,
+        tail_quantile=tail_quantile,
+        marginal=marginal,
+    )
 
-    # Use only triangular spline flow (original behavior)
-    flow = triangular_spline_flow(
+    # # Use only triangular spline flow (original behavior)
+    # flow = triangular_spline_flow(
+    #     key,
+    #     base_dist=Normal(jnp.zeros(clean_chain.shape[1])),
+    #     knots=knots,
+    #     flow_layers=flow_layers,
+    #     tanh_max_val=tanh_max_val,
+    #     invert=True
+    # )
+
+    # Use another flow
+    flow = masked_autoregressive_flow(
         key,
         base_dist=Normal(jnp.zeros(clean_chain.shape[1])),
-        knots=knots,
+        transformer=RationalQuadraticSpline(knots=8, interval=5),
         flow_layers=flow_layers,
-        tanh_max_val=tanh_max_val,
-        invert=True
+        nn_width=64,
+        nn_depth=3,
+        # tanh_max_val=tanh_max_val,
+        # invert=True,
     )
-    flow = _fit_chain_entry(flow, transform, inverse_log_det, clean_chain, rng_seed=rng_seed,
-                            patience=patience, learning_rate=learning_rate, max_epochs=max_epochs)
+    flow = _fit_chain_entry(
+        flow,
+        transform,
+        inverse_log_det,
+        clean_chain,
+        rng_seed=rng_seed,
+        patience=patience,
+        learning_rate=learning_rate,
+        max_epochs=max_epochs,
+    )
 
     return flow
 
@@ -381,7 +444,9 @@ def log_prob(flow: Transformed, samples: np.ndarray) -> np.ndarray:
     return np.array(log_probs)
 
 
-def sample_and_log_prob(flow: Transformed, n_samples: int, rng_seed: int = 999) -> tuple[np.ndarray, np.ndarray]:
+def sample_and_log_prob(
+    flow: Transformed, n_samples: int, rng_seed: int = 999
+) -> tuple[np.ndarray, np.ndarray]:
     """
     Generate samples and compute their log probabilities simultaneously.
 
